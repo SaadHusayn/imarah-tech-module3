@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="imarah.tech">
+  <rect width="64" height="64" rx="14" fill="#1b3a4b"/>
+  <rect x="13" y="30" width="11" height="21" rx="2" fill="#f5f2ec"/>
+  <rect x="28.5" y="21" width="11" height="30" rx="2" fill="#f5f2ec"/>
+  <rect x="44" y="36" width="11" height="15" rx="2" fill="#f5f2ec"/>
+  <circle cx="34" cy="13" r="4.5" fill="#a87c4f"/>
+</svg>

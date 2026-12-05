@@ -1,0 +1,24 @@
+name: imarah-m3
+
+# Local dev database for Module 3 (Building Monitoring).
+# Port 5433 so it can run next to Module 2's Postgres on 5432.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: imarah
+      POSTGRES_PASSWORD: imarah
+      POSTGRES_DB: imarah_m3
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./backend/db-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U imarah -d imarah_m3"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  pgdata:

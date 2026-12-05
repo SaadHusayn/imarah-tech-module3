@@ -7,6 +7,7 @@ from sqlalchemy import func, literal_column, select, text
 from app.alerts import evaluate_reading, tilt_change
 from app.config import get_settings
 from app.deps import DB, CurrentUser, DeviceKey, authenticate_device, get_device_or_404
+from app.live import hub
 from app.models import Alert, Device, Reading
 from app.schemas import (
     DeviceOut,
@@ -49,17 +50,16 @@ def ingest(body: ReadingIn, db: DB, x_device_key: DeviceKey = None) -> ReadingAc
     if body.fw_version:
         device.fw_version = body.fw_version
     db.flush()
-    evaluate_reading(db, device, reading, now)
+    alerts_changed = evaluate_reading(db, device, reading, now)
     db.commit()
+    # Push to open dashboards right away (Server-Sent Events, see routers/stream.py).
+    hub.publish("reading", build_latest(db, device, reading).model_dump(mode="json"))
+    if alerts_changed:
+        hub.publish("alerts", {"device_id": device.id})
     return ReadingAck(id=reading.id, ts=reading.ts)
 
 
-@router.get("/latest", response_model=LatestOut)
-def latest(_: CurrentUser, db: DB, device_id: str | None = None) -> LatestOut:
-    device = get_device_or_404(db, device_id or get_settings().device_id)
-    reading = db.scalar(
-        select(Reading).where(Reading.device_id == device.id).order_by(Reading.ts.desc()).limit(1)
-    )
+def build_latest(db: DB, device: Device, reading: Reading | None) -> LatestOut:
     open_alerts = db.scalar(
         select(func.count())
         .select_from(Alert)
@@ -70,6 +70,15 @@ def latest(_: CurrentUser, db: DB, device_id: str | None = None) -> LatestOut:
         out = ReadingOut.model_validate(reading)
         out.tilt_change_deg = tilt_change(device, reading.roll_deg, reading.pitch_deg)
     return LatestOut(device=device_out(device), reading=out, open_alerts=open_alerts or 0)
+
+
+@router.get("/latest", response_model=LatestOut)
+def latest(_: CurrentUser, db: DB, device_id: str | None = None) -> LatestOut:
+    device = get_device_or_404(db, device_id or get_settings().device_id)
+    reading = db.scalar(
+        select(Reading).where(Reading.device_id == device.id).order_by(Reading.ts.desc()).limit(1)
+    )
+    return build_latest(db, device, reading)
 
 
 def pick_bucket(span_s: float) -> int:

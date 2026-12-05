@@ -14,8 +14,9 @@ db:
 	docker compose up -d --wait
 
 # FastAPI on all interfaces so the ESP32 on the hotspot can reach it.
+# Graceful-shutdown timeout: open live-stream connections would otherwise block reloads.
 api: db
-	cd backend && uv run alembic upgrade head && uv run uvicorn app.main:app --host 0.0.0.0 --port 8003 --reload
+	cd backend && uv run alembic upgrade head && uv run uvicorn app.main:app --host 0.0.0.0 --port 8003 --reload --timeout-graceful-shutdown 2
 
 # Next.js dashboard on http://localhost:3003
 web:
@@ -36,6 +37,6 @@ lint:
 	cd backend && uv run ruff check . && uv run ruff format --check .
 	cd frontend && npm run lint && npm run typecheck
 
-# The laptop's IP to put in firmware/sensor_node/secrets.h
+# The laptop's current IP (only needed for the ESP32's "server <ip>" fallback command)
 ip:
 	@hostname -I | awk '{print $$1}'

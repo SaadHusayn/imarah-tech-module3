@@ -1,20 +1,20 @@
 # Imarah.Tech — Module 3: Building Monitoring
 
 An ESP32 sensor node measures tilt, vibration, wall moisture, temperature, humidity and air
-pressure, and sends a reading over WiFi every 10 s. A FastAPI backend stores the readings in
+pressure, and sends a reading over WiFi every second. A FastAPI backend stores the readings in
 Postgres, pulls outdoor weather for Karachi from Open-Meteo, and raises threshold alerts. A
-Next.js dashboard shows live values, history charts (sensor next to outdoor weather) and alerts,
+Next.js dashboard shows values in real time (pushed, ~1 s from sensor to screen), history charts (sensor next to outdoor weather) and alerts,
 behind a login.
 
 ```
-ESP32 ──WiFi, HTTP POST JSON every 10 s──▶ FastAPI :8003 ──▶ Postgres :5433
-                                              ▲   │
-                       Open-Meteo (every 30 min)┘   └──▶ Next.js dashboard :3003 (polls every 5 s)
+ESP32 ──WiFi, HTTP POST JSON every 1 s──▶ FastAPI :8003 ──▶ Postgres :5433
+                                             ▲   │
+                      Open-Meteo (every 30 min)┘   └──Server-Sent Events──▶ Next.js dashboard :3003
 ```
 
 | Folder | What |
 |---|---|
-| `firmware/sensor_node/` | **The sender sketch** (WiFi, auto-reconnect, 100 Hz motion sampling, POST) |
+| `firmware/sensor_node/` | **The sender sketch** (WiFi, auto-reconnect, finds the laptop by name, 100 Hz motion sampling, POST every 1 s) |
 | `firmware/sensor_test*/`, `esp32_test/` | Earlier hardware test sketches |
 | `backend/` | FastAPI + SQLAlchemy + Alembic, tests, device simulator |
 | `frontend/` | Next.js + TypeScript + Tailwind; UI kit and fonts shared with Module 2 |
@@ -44,17 +44,24 @@ More users: `cd backend && uv run python -m app.cli create-user someone@example.
 ## Connect the ESP32
 
 1. Laptop and ESP32 on the **same phone hotspot, 2.4 GHz** (university WiFi has a login page the ESP32 can't pass).
-2. `make ip` prints the laptop's IP.
-3. Copy `firmware/sensor_node/secrets.h.example` to `secrets.h`, fill in:
+2. Copy `firmware/sensor_node/secrets.h.example` to `secrets.h`, fill in:
    - hotspot name and password
-   - `SERVER_URL` = `http://<laptop-ip>:8003/api/readings`
+   - `SERVER_HOST` = the laptop's name (`hostname`, e.g. `saad-pc`), **not its IP**
    - `DEVICE_KEY` = the `DEVICE_KEY` value in `backend/.env`
-4. Open `firmware/sensor_node/sensor_node.ino` in Arduino IDE, board **ESP32 Dev Module**, upload.
-5. Serial Monitor (115200) shows `-> sent (201)` every 10 s, the blue LED blinks, and the
-   dashboard shows **Online**.
+3. Open `firmware/sensor_node/sensor_node.ino` in Arduino IDE, board **ESP32 Dev Module**, upload.
+4. Serial Monitor (115200) shows `Server: saad-pc.local is 192.168.x.x`, then `-> sent (201)`
+   every second; the blue LED blinks and the dashboard shows **Online**.
 
-If it fails: `send failed: connection refused/timeout` → backend not running, different network,
-or firewall (`sudo ufw allow 8003`). `401` → `DEVICE_KEY`/`DEVICE_ID` don't match `backend/.env`.
+**The laptop's IP changes? Nothing to do.** The ESP32 finds the laptop by name with mDNS
+(`saad-pc.local`, announced by Ubuntu's avahi-daemon) every time it joins WiFi, and again after
+3 failed sends in a row. Upload once; it keeps working when the hotspot is turned off and on.
+
+If a hotspot blocks mDNS (`saad-pc.local not found`), give the IP by hand, no re-upload: Serial
+Monitor, line ending **Newline**, type `server 192.168.43.10` (from `make ip`). It is saved in the
+ESP32's flash. `server auto` goes back to finding it by name; `status` shows what it's using.
+
+If sending fails: `connection refused/timeout` → backend not running, different network, or
+firewall (`sudo ufw allow 8003`). `401` → `DEVICE_KEY`/`DEVICE_ID` don't match `backend/.env`.
 Test the backend without the board:
 
 ```bash
@@ -62,12 +69,24 @@ curl -X POST http://<laptop-ip>:8003/api/readings -H "Content-Type: application/
   -H "X-Device-Key: <DEVICE_KEY>" -d '{"device_id":"node-1","temp_c":29.4}'
 ```
 
+## Real time
+
+- The ESP32 posts every **1 s** (`SEND_INTERVAL_MS` in the sketch) over a kept-open HTTP connection.
+- The backend pushes each reading to every open dashboard the moment it is stored, over
+  **Server-Sent Events** (`GET /api/stream`, one long-lived HTTP response). The header shows
+  **Live**; the **Live** chart range (last 5 min) grows by one point per reading.
+- If the stream drops, the dashboard shows **Polling**, polls every 5 s and reconnects by itself.
+- Data volume at 1 s: ~86,000 rows (~10 MB) per day, fine for Postgres. For long unattended
+  runs raise `SEND_INTERVAL_MS` (e.g. 60000); the dashboard works the same, just updates less often.
+- Live events are passed between threads in one process, so run the API as a single uvicorn
+  process (as `make api` does). Several worker processes would need Redis or Postgres NOTIFY.
+
 ## What the readings mean
 
 | Reading | Sensor | Notes |
 |---|---|---|
-| Roll / pitch (°) | MPU6050 | Averaged over each 10 s window. Alerts use the **change from the baseline** (Settings → Tilt baseline). |
-| Vibration (g) | MPU6050 | Biggest shake in each 10 s window, sampled at 100 Hz, so knocks between sends are caught. |
+| Roll / pitch (°) | MPU6050 | Averaged over each 1 s window. Alerts use the **change from the baseline** (Settings → Tilt baseline). |
+| Vibration (g) | MPU6050 | Biggest shake in each 1 s window, sampled at 100 Hz, so short knocks are caught. |
 | Moisture (raw 0–4095) | HW-390 | **Lower = wetter.** Not calibrated yet (see below). |
 | Temperature, humidity, pressure | BME280 | Keep the BME280 away from the ESP32: it warms up 1–2 °C. |
 | Outdoor temp, humidity, rain, wind, pressure | Open-Meteo | Hourly, Karachi (24.86, 67.01), stored every 30 min. |
@@ -93,6 +112,7 @@ Full interactive docs at `http://localhost:8003/docs`.
 | GET | `/api/weather/latest`, `/api/weather?from=&to=` | login | Outdoor weather |
 | GET | `/api/alerts?state=open\|resolved\|all` | login | Alerts |
 | POST | `/api/alerts/{id}/ack` | login | Acknowledge |
+| GET | `/api/stream` | login | Live push (Server-Sent Events): `reading`, `alerts` |
 | GET/PUT | `/api/devices/{id}/thresholds` | login | Alert levels |
 | POST | `/api/devices/{id}/baseline` | login | Save the current tilt as the baseline |
 | POST | `/api/auth/login`, `/logout`, `/change-password`; GET `/api/auth/me` | | Session in an httpOnly cookie |

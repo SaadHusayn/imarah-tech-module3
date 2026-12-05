@@ -127,9 +127,11 @@ def _worse(rule: Rule, a: float, b: float) -> float:
     return max(a, b) if rule.direction == "above" else min(a, b)
 
 
-def evaluate_reading(db: Session, device: Device, reading: Reading, now: datetime) -> None:
+def evaluate_reading(db: Session, device: Device, reading: Reading, now: datetime) -> bool:
+    """Updates alerts for one reading. Returns True if an alert opened, escalated or resolved."""
     thresholds = effective_thresholds(device)
     clear_after_s = get_settings().alert_clear_after_s
+    changed = False
     open_alerts = {
         a.kind: a
         for a in db.scalars(
@@ -153,10 +155,12 @@ def evaluate_reading(db: Session, device: Device, reading: Reading, now: datetim
                 # flickering signal (e.g. vibration bursts) stays one alert, not dozens.
                 if (now - current.last_seen_at).total_seconds() >= clear_after_s:
                     current.resolved_at = now
+                    changed = True
             continue
 
         severity, threshold = hit
         if current is None:
+            changed = True
             db.add(
                 Alert(
                     device_id=device.id,
@@ -178,7 +182,10 @@ def evaluate_reading(db: Session, device: Device, reading: Reading, now: datetim
         if severity == "critical" and current.severity == "warning":
             # Escalation: needs a fresh look even if the warning was acknowledged.
             current.severity = "critical"
+            changed = True
             current.threshold = threshold
             current.message = _message(rule, severity, value, threshold)
             current.acknowledged_at = None
             current.acknowledged_by = None
+
+    return changed

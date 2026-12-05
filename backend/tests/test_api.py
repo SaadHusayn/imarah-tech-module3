@@ -240,3 +240,39 @@ def test_weather_parse_skips_forecast():
     assert [r["ts"].hour for r in rows] == [9, 10, 10]
     assert rows[1]["rain_mm"] == 0.4
     assert rows[2]["temp_c"] == 26.3
+
+
+# ---------- live stream ----------
+def test_stream_requires_login(client):
+    assert client.get("/api/stream").status_code == 401
+
+
+def test_hub_delivers_from_worker_thread():
+    import asyncio
+    import threading
+
+    from app.live import Hub
+
+    async def run():
+        hub = Hub()
+        hub.loop = asyncio.get_running_loop()
+        q = hub.subscribe()
+        threading.Thread(target=hub.publish, args=("reading", {"x": 1})).start()
+        msg = await asyncio.wait_for(q.get(), timeout=2)
+        hub.unsubscribe(q)
+        return msg
+
+    assert asyncio.run(run()) == 'event: reading\ndata: {"x": 1}\n\n'
+
+
+def test_ingest_publishes_reading_and_alert_events(authed, monkeypatch):
+    from app.routers import readings
+
+    sent = []
+    monkeypatch.setattr(readings.hub, "publish", lambda event, data: sent.append((event, data)))
+    post_reading(authed, vib_g=0.2, temp_c=29)
+    assert [e for e, _ in sent] == ["reading", "alerts"]
+    assert sent[0][1]["reading"]["temp_c"] == 29 and sent[0][1]["open_alerts"] == 1
+    sent.clear()
+    post_reading(authed, vib_g=0.2)  # same open alert, nothing changed
+    assert [e for e, _ in sent] == ["reading"]

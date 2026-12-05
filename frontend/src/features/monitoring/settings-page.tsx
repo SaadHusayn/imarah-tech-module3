@@ -310,20 +310,20 @@ function ConnectionCard() {
       </CardHeader>
       <CardContent className="grid gap-2 text-sm">
         <p>
-          <span className="text-muted-foreground">Server URL: </span>
-          <code className="bg-muted rounded px-1">http://&lt;laptop-ip&gt;:8003/api/readings</code>
+          <span className="text-muted-foreground">SERVER_HOST: </span>
+          the laptop&apos;s name (run <code className="bg-muted rounded px-1">hostname</code>), port 8003
         </p>
         <p>
-          <span className="text-muted-foreground">Device ID: </span>
+          <span className="text-muted-foreground">DEVICE_ID: </span>
           <code className="bg-muted rounded px-1">{DEVICE_ID}</code>
         </p>
         <p>
-          <span className="text-muted-foreground">Device key: </span>
+          <span className="text-muted-foreground">DEVICE_KEY: </span>
           the <code className="bg-muted rounded px-1">DEVICE_KEY</code> value in <code>backend/.env</code>
         </p>
         <p className="text-muted-foreground text-xs">
-          Find the laptop IP with <code>hostname -I</code> while connected to the phone hotspot (2.4 GHz). Never use
-          localhost: on the ESP32 that means the ESP32 itself.
+          The node finds the laptop by name (mDNS), so a new IP after restarting the hotspot needs no re-upload. If a
+          hotspot blocks that, type <code>server &lt;laptop-ip&gt;</code> in the Serial Monitor.
         </p>
       </CardContent>
     </Card>

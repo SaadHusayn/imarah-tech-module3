@@ -1,7 +1,7 @@
 """Fake sensor node, for working on the dashboard without the ESP32.
 
 Live mode posts to the API exactly like the firmware does:
-    uv run python scripts/simulate_device.py                      # every 10 s
+    uv run python scripts/simulate_device.py                      # every 1 s, like the firmware
     uv run python scripts/simulate_device.py --interval 2 --event tilt
 Events (start after ~30 s): tilt (slow lean), shake (vibration bursts), wet (moisture drop).
 
@@ -95,7 +95,7 @@ def backfill(hours: float, step_s: int) -> None:
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--url", default="http://127.0.0.1:8003")
-    p.add_argument("--interval", type=float, default=10)
+    p.add_argument("--interval", type=float, default=1)
     p.add_argument("--event", choices=["tilt", "shake", "wet"])
     p.add_argument("--backfill-hours", type=float)
     p.add_argument(

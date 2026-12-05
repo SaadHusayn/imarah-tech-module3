@@ -9,13 +9,16 @@ import { OfflineBanner } from "@/components/offline-banner";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
-import { useMe } from "@/features/monitoring/queries";
+import { useLiveStream } from "@/features/monitoring/live";
+import { DEVICE_ID, useMe } from "@/features/monitoring/queries";
 
 /** Sidebar on ≥ lg screens, slide-over drawer on phones. */
 export function AppShell({ children }: { children: React.ReactNode }) {
   const [open, setOpen] = useState(false);
   // Confirms the session before showing data; a 401 here redirects to /login (lib/api.ts).
   const me = useMe();
+  // One push connection for the whole app: cards, charts and the alert badge update instantly.
+  useLiveStream(DEVICE_ID);
 
   if (!me.data) {
     return (

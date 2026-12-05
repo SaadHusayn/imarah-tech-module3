@@ -2,12 +2,15 @@
 
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { useLiveConnected } from "@/features/monitoring/live";
 import { api } from "@/lib/api";
 import type { Alert, Device, History, Latest, ThresholdRule, User, Weather } from "@/lib/types";
 
 export const DEVICE_ID = process.env.NEXT_PUBLIC_DEVICE_ID ?? "node-1";
 
 export const RANGES = {
+  // Seeded once, then extended by the live stream (live.ts); the slow refetch only re-syncs.
+  live: { label: "Live", ms: 5 * 60_000, refetch: 60_000 },
   "1h": { label: "1 h", ms: 3600_000, refetch: 10_000 },
   "6h": { label: "6 h", ms: 6 * 3600_000, refetch: 30_000 },
   "24h": { label: "24 h", ms: 24 * 3600_000, refetch: 60_000 },
@@ -20,12 +23,13 @@ export function useMe() {
   return useQuery({ queryKey: ["me"], queryFn: () => api<User>("/api/auth/me"), staleTime: Infinity });
 }
 
-/** Live cards: the device sends every ~10 s, so polling every 5 s looks live. */
+/** Live cards. Pushed by the live stream; polls every 5 s only while the stream is down. */
 export function useLatest() {
+  const live = useLiveConnected();
   return useQuery({
     queryKey: ["latest", DEVICE_ID],
     queryFn: () => api<Latest>(`/api/readings/latest?device_id=${DEVICE_ID}`),
-    refetchInterval: 5_000,
+    refetchInterval: live ? false : 5_000,
     refetchIntervalInBackground: false,
   });
 }
@@ -69,10 +73,11 @@ export function useWeatherHistory(range: RangeKey) {
 }
 
 export function useAlerts(state: "open" | "resolved" | "all" = "all") {
+  const live = useLiveConnected();
   return useQuery({
     queryKey: ["alerts", state],
     queryFn: () => api<Alert[]>(`/api/alerts?state=${state}&device_id=${DEVICE_ID}`),
-    refetchInterval: 10_000,
+    refetchInterval: live ? 60_000 : 10_000,
   });
 }
 

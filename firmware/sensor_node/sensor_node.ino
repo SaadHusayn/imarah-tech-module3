@@ -14,12 +14,23 @@
 // How it works:
 //   - The MPU6050 is sampled every 10 ms (100 Hz) all the time. Between two sends it keeps the
 //     average acceleration (for a steady tilt angle) and the biggest shake.
-//   - Every SEND_INTERVAL_MS it reads moisture + BME280 and POSTs one JSON reading.
+//   - Every SEND_INTERVAL_MS (1 s) it reads moisture + BME280 and POSTs one JSON reading. The HTTP
+//     connection is kept open between sends (keep-alive), so each send takes only a few ms.
 //   - If WiFi drops it reconnects by itself; a failed send is logged and the loop carries on.
 //   - The blue LED (GPIO2) blinks once after every successful send.
+//
+// Finding the laptop (its IP changes every time the hotspot restarts):
+//   - The laptop is found by NAME with mDNS (e.g. "saad-pc" = saad-pc.local), looked up after
+//     every WiFi connect and again after a few failed sends. No re-upload when the IP changes.
+//   - Fallback if a hotspot blocks mDNS: type in Serial Monitor (115200, "Newline" line ending)
+//       server 192.168.43.10    use this IP (saved in flash, survives power off)
+//       server auto             go back to finding the laptop by name
+//       status                  show WiFi, server and last send result
 
 #include <WiFi.h>
 #include <HTTPClient.h>
+#include <ESPmDNS.h>
+#include <Preferences.h>
 #include <Wire.h>
 #include <Adafruit_Sensor.h>
 #include <Adafruit_BME280.h>
@@ -27,12 +38,13 @@
 
 #include "secrets.h"
 
-#define FW_VERSION "1.0"
+#define FW_VERSION "1.2"
 
-const unsigned long SEND_INTERVAL_MS = 10000;    // 10 s while developing; 5-15 min in real use
+const unsigned long SEND_INTERVAL_MS = 1000;     // 1 s = real-time dashboard; raise (e.g. 60000) to save data
 const unsigned long SAMPLE_INTERVAL_MS = 10;     // MPU6050 sampling, 100 Hz
 const unsigned long WIFI_RETRY_MS = 10000;       // how often to retry a lost WiFi connection
-const int HTTP_TIMEOUT_MS = 5000;
+const int HTTP_TIMEOUT_MS = 2000;                // short, so a dead server doesn't stall sampling for long
+const int FAILS_BEFORE_RELOOKUP = 3;             // failed sends in a row before looking up the laptop again
 
 const int SDA_PIN = 21;
 const int SCL_PIN = 22;
@@ -54,6 +66,22 @@ struct MotionWindow {
 
 unsigned long lastSample = 0, lastSend = 0, lastWifiTry = 0;
 bool wifiWasConnected = false;
+
+// ---------- where the backend is ----------
+Preferences prefs;
+IPAddress manualIP;       // set with the "server <ip>" serial command; 0.0.0.0 = not set
+IPAddress serverIP;       // the address actually used for sending
+bool serverKnown = false;
+int failedSends = 0;
+int lastHttpCode = 0;
+bool mdnsStarted = false;
+
+bool isZero(const IPAddress &ip) { return ip == IPAddress(0, 0, 0, 0); }
+
+void loadManualIP() {
+  String saved = prefs.getString("server_ip", "");
+  if (!(saved.length() && manualIP.fromString(saved))) manualIP = IPAddress(0, 0, 0, 0);
+}
 
 // ---------- helpers ----------
 int readReg(uint8_t addr, uint8_t reg) {
@@ -127,6 +155,70 @@ void addInt(String &json, const char *key, long v, bool valid) {
   else json += "null";
 }
 
+// ---------- finding the backend ----------
+bool findServer() {
+  if (!isZero(manualIP)) {
+    serverIP = manualIP;
+    serverKnown = true;
+    Serial.printf("Server: using manual IP %s (type \"server auto\" to find it by name)\n", serverIP.toString().c_str());
+    return true;
+  }
+  if (!mdnsStarted) mdnsStarted = MDNS.begin(DEVICE_ID);
+  if (!mdnsStarted) {
+    Serial.println("Server: mDNS failed to start. Fallback: type \"server <laptop-ip>\"");
+    serverKnown = false;
+    return false;
+  }
+  Serial.printf("Server: looking up %s.local ...\n", SERVER_HOST);
+  IPAddress ip = MDNS.queryHost(SERVER_HOST, 3000);
+  if (isZero(ip)) {
+    serverKnown = false;
+    Serial.printf("Server: %s.local not found. Is the laptop on this hotspot? Fallback: type \"server <laptop-ip>\"\n",
+                  SERVER_HOST);
+    return false;
+  }
+  serverIP = ip;
+  serverKnown = true;
+  Serial.printf("Server: %s.local is %s\n", SERVER_HOST, serverIP.toString().c_str());
+  return true;
+}
+
+String serverUrl() {
+  return "http://" + serverIP.toString() + ":" + String(SERVER_PORT) + "/api/readings";
+}
+
+void handleSerial() {
+  if (!Serial.available()) return;
+  String line = Serial.readStringUntil('\n');
+  line.trim();
+  if (line.startsWith("server ")) {
+    String arg = line.substring(7);
+    arg.trim();
+    if (arg == "auto") {
+      manualIP = IPAddress(0, 0, 0, 0);
+      prefs.putString("server_ip", "");
+      Serial.println("Manual server IP cleared: finding the laptop by name again.");
+    } else if (manualIP.fromString(arg)) {
+      prefs.putString("server_ip", arg);
+      Serial.printf("Saved: sending to %s from now on (also after power off).\n", arg.c_str());
+    } else {
+      loadManualIP();  // keep whatever was saved before
+      Serial.println("Not an IP address. Example: server 192.168.43.10");
+      return;
+    }
+    failedSends = 0;
+    if (WiFi.status() == WL_CONNECTED) findServer();
+  } else if (line == "status") {
+    Serial.printf("WiFi: %s", WiFi.status() == WL_CONNECTED ? "connected" : "not connected");
+    if (WiFi.status() == WL_CONNECTED) Serial.printf(", IP %s, %d dBm", WiFi.localIP().toString().c_str(), WiFi.RSSI());
+    Serial.printf("\nServer: %s (%s)\nLast HTTP result: %d, failed sends in a row: %d\n",
+                  serverKnown ? serverUrl().c_str() : "unknown",
+                  !isZero(manualIP) ? "manual IP" : "found by name", lastHttpCode, failedSends);
+  } else if (line.length()) {
+    Serial.println("Commands: server <ip> | server auto | status");
+  }
+}
+
 // ---------- WiFi ----------
 void startWifi() {
   Serial.printf("WiFi: connecting to \"%s\"...\n", WIFI_SSID);
@@ -139,6 +231,8 @@ void checkWifi() {
   bool connected = WiFi.status() == WL_CONNECTED;
   if (connected && !wifiWasConnected) {
     Serial.printf("WiFi: connected, IP %s, signal %d dBm\n", WiFi.localIP().toString().c_str(), WiFi.RSSI());
+    if (!mdnsStarted) mdnsStarted = MDNS.begin(DEVICE_ID);  // needed before lookups; node shows as node-1.local
+    findServer();  // new network = the laptop may have a new IP
   } else if (!connected && wifiWasConnected) {
     Serial.println("WiFi: connection lost, will retry");
   }
@@ -201,17 +295,24 @@ void sendReading() {
     Serial.println("  -> not sent: no WiFi");
     return;
   }
+  if (!serverKnown && !findServer()) {
+    Serial.println("  -> not sent: laptop not found");
+    return;
+  }
 
-  HTTPClient http;
+  static HTTPClient http;  // kept between sends so the TCP connection is reused
+  http.setReuse(true);
   http.setTimeout(HTTP_TIMEOUT_MS);
   http.setConnectTimeout(HTTP_TIMEOUT_MS);
-  if (!http.begin(SERVER_URL)) {
-    Serial.println("  -> not sent: bad SERVER_URL in secrets.h");
+  if (!http.begin(serverUrl())) {
+    Serial.println("  -> not sent: could not build the server URL");
     return;
   }
   http.addHeader("Content-Type", "application/json");
   http.addHeader("X-Device-Key", DEVICE_KEY);
   int code = http.POST(json);
+  lastHttpCode = code;
+  failedSends = code > 0 ? 0 : failedSends + 1;
   if (code == 201) {
     Serial.println("  -> sent (201)");
     digitalWrite(LED_PIN, HIGH);
@@ -223,12 +324,18 @@ void sendReading() {
   } else {
     Serial.printf("  -> send failed: %s (is the backend running on 0.0.0.0, same hotspot, port open?)\n",
                   http.errorToString(code).c_str());
+    if (failedSends >= FAILS_BEFORE_RELOOKUP) {
+      failedSends = 0;
+      Serial.println("     several failures in a row: looking up the laptop again");
+      serverKnown = false;  // next send runs findServer() first
+    }
   }
   http.end();
 }
 
 void setup() {
   Serial.begin(115200);
+  Serial.setTimeout(100);  // serial commands: don't block the loop waiting for a line ending
   delay(1000);
   Serial.println("\n=== Imarah.tech sensor node v" FW_VERSION " ===");
   pinMode(LED_PIN, OUTPUT);
@@ -241,10 +348,15 @@ void setup() {
   setupBME();
   analogReadResolution(12);
 
+  prefs.begin("imarah", false);
+  loadManualIP();
+  if (!isZero(manualIP)) Serial.printf("Manual server IP from flash: %s\n", manualIP.toString().c_str());
+
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
   startWifi();
-  Serial.printf("Sending to %s every %lu s\n", SERVER_URL, SEND_INTERVAL_MS / 1000);
+  Serial.printf("Backend: %s.local port %d, sending every %lu s. Type \"status\" for details.\n", SERVER_HOST, SERVER_PORT,
+                SEND_INTERVAL_MS / 1000);
   lastSend = millis();
 }
 
@@ -255,6 +367,7 @@ void loop() {
     sampleMotion();
   }
   checkWifi();
+  handleSerial();
   if (now - lastSend >= SEND_INTERVAL_MS) {
     lastSend = now;
     sendReading();

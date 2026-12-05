@@ -76,7 +76,7 @@ function ChartCard({
 }
 
 export function Dashboard() {
-  const [range, setRange] = useState<RangeKey>("1h");
+  const [range, setRange] = useState<RangeKey>("live");
   const latest = useLatest();
   const history = useHistory(range);
   const weatherNow = useWeatherLatest();
@@ -225,9 +225,11 @@ export function Dashboard() {
         <div>
           <h2 className="text-lg font-semibold">History</h2>
           <p className="text-muted-foreground text-sm">
-            {h && h.bucket_s > 0
-              ? `Averaged over ${h.bucket_s >= 3600 ? `${h.bucket_s / 3600} h` : `${h.bucket_s / 60} min`} windows (vibration shows the peak).`
-              : "Every reading."}{" "}
+            {range === "live"
+              ? "Last 5 minutes, every reading, updating live."
+              : h && h.bucket_s > 0
+                ? `Averaged over ${h.bucket_s >= 3600 ? `${h.bucket_s / 3600} h` : `${h.bucket_s / 60} min`} windows (vibration shows the peak).`
+                : "Every reading."}{" "}
             Outdoor values from Open-Meteo.
           </p>
         </div>

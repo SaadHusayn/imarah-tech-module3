@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 
 import { Card, CardContent } from "@/components/ui/card";
+import { useLiveConnected } from "@/features/monitoring/live";
 import { LEVEL_RING, LEVEL_TEXT, type Level } from "@/features/monitoring/levels";
 import { timeAgo } from "@/lib/format";
 import type { Alert, Device } from "@/lib/types";
@@ -61,6 +62,7 @@ export function MetricCard({
 
 export function DeviceStatus({ device }: { device: Device }) {
   const now = useNow();
+  const live = useLiveConnected();
   // Recompute online locally so the badge flips even between polls.
   const online =
     device.last_seen_at !== null && (now - new Date(device.last_seen_at).getTime()) / 1000 <= device.offline_after_s;
@@ -79,6 +81,19 @@ export function DeviceStatus({ device }: { device: Device }) {
       </span>
       <span className="font-medium">{online ? "Online" : "Offline"}</span>
       <span className="text-muted-foreground tabular-nums">· last reading {timeAgo(device.last_seen_at, now)}</span>
+      <span
+        className={cn(
+          "ml-1 rounded px-1.5 py-0.5 text-[11px] font-semibold tracking-wide uppercase",
+          live ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground",
+        )}
+        title={
+          live
+            ? "Readings are pushed to this page the moment they arrive"
+            : "Live updates reconnecting; polling every 5 s"
+        }
+      >
+        {live ? "Live" : "Polling"}
+      </span>
     </div>
   );
 }
